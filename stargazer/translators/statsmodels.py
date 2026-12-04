@@ -3,13 +3,12 @@ Compatibility layer with results from statsmodels.
 """
 
 from math import sqrt
-import pandas as pd
-
-from ..starlib import _extract_feature
 
 from statsmodels.base.wrapper import ResultsWrapper
 from statsmodels.regression.linear_model import RegressionResults
+import pandas as pd
 
+from ..starlib import _extract_feature
 from . import register_class
 
 # For features that are simple attributes of "model", establish the
@@ -36,20 +35,23 @@ def extract_model_data(model):
 
     data['dependent_variable'] = model.model.endog_names
 
-    if isinstance(model, ResultsWrapper):
-        data['cov_names'] = model.params.index.values
+    params = data['cov_values']
+    if isinstance(params, pd.Series):
+        data['cov_names'] = params.index.values
     else:
-        # Simple RegressionResults, for instance as a result of
-        # get_robustcov_results():
-        data['cov_names'] = model.model.data.orig_exog.columns
+        data['cov_names'] = model.model.exog_names
 
-        # These are simple arrays, not Series:
-        for what in 'cov_values', 'p_values', 'cov_std_err':
-            data[what] = pd.Series(data[what],
-                                   index=data['cov_names'])
+    # Unwrapped results (such as get_robustcov_results()) and NumPy-based
+    # models return positional arrays. Use the fitted model's term names.
+    for what in 'cov_values', 'p_values', 'cov_std_err':
+        if not isinstance(data[what], pd.Series):
+            data[what] = pd.Series(data[what], index=data['cov_names'])
 
-    data['conf_int_low_values'] = model.conf_int()[0]
-    data['conf_int_high_values'] = model.conf_int()[1]
+    intervals = model.conf_int()
+    if not isinstance(intervals, pd.DataFrame):
+        intervals = pd.DataFrame(intervals, index=data['cov_names'])
+    data['conf_int_low_values'] = intervals.iloc[:, 0]
+    data['conf_int_high_values'] = intervals.iloc[:, 1]
     data['resid_std_err'] = (sqrt(sum(model.resid**2) / model.df_resid)
                              if hasattr(model, 'resid') else None)
 
