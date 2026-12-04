@@ -8,11 +8,11 @@ The python package is object oriented now with chained commands to make changes 
 
 ## Installation
 
-You can install this package through PyPi with `pip install stargazer` or just clone the repo and take the `stargazer.py` file since it's the only one in the package.
+Install the package with `pip install stargazer`, or run `pip install .` from a local checkout.
 
 ### Dependencies
 
-It depends on `statsmodels`, which in turn depends on several other libraries like `pandas`, `numpy`, etc
+Manual results use Python's standard library. Install `statsmodels` or `linearmodels` to pass fitted models from those libraries directly.
 
 ## Editing Features
 
@@ -41,13 +41,49 @@ These features are agnostic of the rendering type and will be applied whether th
 
 Here is an examples of how to quickly get started with the library. More examples can be found in the `examples.ipynb` file in the github repo. The examples all use the scikit-learn diabetes dataset, but it is not a dependency for the package.
 
+### Supply your own regression results
+
+Pass one `ManualResults` per column. You can include fitted models in the same table.
+
+```python
+from stargazer import ManualResults, Stargazer
+
+baseline = ManualResults(
+    coefficients={"treatment": 0.24},
+    std_errors={"treatment": 0.08},
+    p_values={"treatment": 0.004},
+    confidence_intervals={"treatment": (0.08, 0.40)},
+    nobs=1250,
+    r2=0.12,
+    dependent_variable="Income",
+)
+adjusted = ManualResults(
+    terms=["treatment", "age"],
+    coefficients=[0.21, 0.03],
+    std_errors=[0.09, 0.01],
+    nobs=1250,
+    r2_adj=0.17,
+    dependent_variable="Income",
+)
+
+table = Stargazer([baseline, adjusted])
+table.custom_columns(["Baseline", "With controls"])
+table.add_line("Controls", ["No", "Yes"])
+html = table.render_html()
+latex = table.render_latex()
+```
+
+Use dictionaries or pandas Series indexed by term to match values by name. For positional inputs such as lists or NumPy arrays, pass the unique term names in `terms` and give each vector the same length. Named optional inputs may cover a subset of the coefficients.
+
+Only `coefficients` is required. For unavailable optional values, omit the argument or use `None` or `NaN` in its vector. Stars use the supplied `p_values`. Use `table.show_confidence_intervals(True)` to display the supplied (lower, upper) pairs in place of standard errors.
+
 ### OLS Models Preparation
 
 ```python
 import pandas as pd
 from sklearn import datasets
 import statsmodels.api as sm
-from stargazer.stargazer import Stargazer
+from stargazer import Stargazer
 
 diabetes = datasets.load_diabetes()
 df = pd.DataFrame(diabetes.data)

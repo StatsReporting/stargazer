@@ -16,7 +16,6 @@ https://CRAN.R-project.org/package=stargazer
 from collections import defaultdict
 from enum import Enum
 import numbers
-import pandas as pd
 
 from .label import Label
 from .starlib import _find_duplicates
@@ -35,8 +34,7 @@ class LineLocation(Enum):
 
 class Stargazer:
     """
-    Class that is constructed with one or more trained statistical models, for
-    instance from the statsmodels package.
+    Class that is constructed with one or more fitted models or ManualResults.
 
     The user then can change the rendering options by
     chaining different methods to the Stargazer object
@@ -98,9 +96,8 @@ class Stargazer:
 
         if targets.count(targets[0]) != len(targets):
             self.dependent_variable = ''
-            self.dep_var_name = None
         else:
-            self.dependent_variable = targets[0]
+            self.dependent_variable = targets[0] or ''
 
     def reset_params(self):
         """
@@ -111,7 +108,7 @@ class Stargazer:
         Does not effect any of the underlying model data.
         """
         self.title_text = None
-        self.show_header = True
+        self._show_header = True
         self.dep_var_name = 'Dependent variable: '
         self.column_labels = None
         self.column_separators = None
@@ -179,8 +176,9 @@ class Stargazer:
         self.title_text = title
 
     def show_header(self, show):
+        """Show or hide the title, outcome name, and model headings."""
         assert type(show) == bool, 'Please input True/False'
-        self.header = show
+        self._show_header = show
 
     def show_model_numbers(self, show):
         assert type(show) == bool, 'Please input True/False'
@@ -327,6 +325,10 @@ class Stargazer:
 
         Parameters
         ----------
+        only_tabular : bool
+            Render the tabular environment without the surrounding table.
+        insert_empty_rows : bool
+            Add a blank row after each covariate block.
         escape : bool
             Escape special characters.
             To prevent a specific string from being escaped, just pass it as
@@ -350,7 +352,7 @@ class Renderer:
     """
 
     # Formatters for stats which are not formatted via Renderer._float_format()
-    _formatters = {'nobs' : lambda x : str(int(x))}
+    _formatters = {'nobs' : lambda x : '' if x is None else str(int(x))}
 
     def __init__(self, table, **kwargs):
         """
@@ -407,8 +409,25 @@ class Renderer:
 
         return '{{:.{prec}f}}'.format(prec=self.sig_digits).format(value)
 
+    def _precision_cells(self, cov_name):
+        cells = []
+        for md in self.model_data:
+            precision = ''
+            if cov_name in md['cov_names']:
+                if self.confidence_intervals:
+                    lower = md['conf_int_low_values'][cov_name]
+                    upper = md['conf_int_high_values'][cov_name]
+                    if lower is not None and upper is not None:
+                        precision = f'({self._float_format(lower)} , {self._float_format(upper)})'
+                else:
+                    std_error = md['cov_std_err'][cov_name]
+                    if std_error is not None:
+                        precision = f'({self._float_format(std_error)})'
+            cells.append(precision)
+        return cells
+
     def _generate_resid_std_err(self, md):
-        rse = md['resid_std_err']
+        rse = md.get('resid_std_err')
         if rse is None:
             return None
 
@@ -418,7 +437,7 @@ class Renderer:
         return rse_text
 
     def _generate_f_statistic(self, md):
-        f_stat = md['f_statistic']
+        f_stat = md.get('f_statistic')
         if f_stat is None:
             return None
 
@@ -430,12 +449,16 @@ class Renderer:
 
         return f_text
 
-    def _generate_stat_values(self, stat):
+    def _format_stat_values(self, stat):
         if hasattr(self, f'_generate_{stat}'):
             generator = getattr(self, f'_generate_{stat}')
-            return [generator(md) for md in self.model_data]
+            values = [generator(md) for md in self.model_data]
         else:
-            return [md.get(stat, None) for md in self.model_data]
+            values = [md.get(stat) for md in self.model_data]
+        if all(value is None for value in values):
+            return []
+        formatter = self._formatters.get(stat, self._float_format)
+        return [value if isinstance(value, str) else formatter(value) for value in values]
 
 class HTMLRenderer(Renderer):
     fmt = 'html'
@@ -448,32 +471,29 @@ class HTMLRenderer(Renderer):
 
     def generate_header(self):
         header = ''
-        if not self.show_header:
-            return header
-
-        if self.title_text is not None:
+        if self._show_header and self.title_text is not None:
             header += self.title_text + '<br>'
 
         header += '<table style="text-align:center"><tr><td colspan="'
         header += str(self.num_models + 1) + '" style="border-bottom: 1px solid black"></td></tr>'
+        if not self._show_header:
+            return header
         header += self.generate_custom_lines(LineLocation.HEADER_TOP)
 
-        if self.dep_var_name is not None:
+        if self.dep_var_name is not None and self.dependent_variable:
             header += '<tr><td style="text-align:left"></td><td colspan="' + str(self.num_models)
             header += '"><em>' + self.dep_var_name + self.dependent_variable + '</em></td></tr>'
 
-        header += '<tr><td style="text-align:left"></td>'
         if self.column_labels is not None:
+            header += '<tr><td style="text-align:left"></td>'
             if type(self.column_labels) == str:
                 header += '<td colspan="' + str(self.num_models) + '">'
-                header += self.column_labels + "</td></tr>"
+                header += self.column_labels + '</td>'
             else:
-                # The first table column holds the covariates names:
-                header += '<tr><td></td>'
                 for i, label in enumerate(self.column_labels):
                     sep = self.column_separators[i]
                     header += '<td colspan="{}">{}</td>'.format(sep, label)
-                header += '</tr>'
+            header += '</tr>'
 
         if self.show_model_nums:
             header += '<tr><td style="text-align:left"></td>'
@@ -495,6 +515,8 @@ class HTMLRenderer(Renderer):
         return f' style="padding-bottom:{spacing}"'
 
     def _format_sig_icon(self, pvalue):
+        if pvalue is None:
+            return ''
         return '<sup>' + str(self.get_sig_icon(pvalue)) + '</sup>'
 
     def generate_body(self):
@@ -543,22 +565,16 @@ class HTMLRenderer(Renderer):
         return cov_text
 
     def generate_cov_precision(self, cov_name, spacing):
+        cells = self._precision_cells(cov_name)
+        if not any(cells):
+            return ''
         # This is the only place where we need to add spacing and there's a
         # "style" already:
         space_style = (f';padding-bottom:{self._generate_cov_spacing()}'
                        if self.cov_spacing else '')
         cov_text = f'<tr><td style="text-align:left{space_style}"></td>'
-        for md in self.model_data:
-            if cov_name in md['cov_names']:
-                cov_text += f'<td{spacing}>('
-                if self.confidence_intervals:
-                    cov_text += self._float_format(md['conf_int_low_values'][cov_name]) + ' , '
-                    cov_text += self._float_format(md['conf_int_high_values'][cov_name])
-                else:
-                    cov_text += self._float_format(md['cov_std_err'][cov_name])
-                cov_text += ')</td>'
-            else:
-                cov_text += f'<td{spacing}></td>'
+        for cell in cells:
+            cov_text += f'<td{spacing}>{cell}</td>'
         cov_text += '</tr>\n'
 
         return cov_text
@@ -568,7 +584,7 @@ class HTMLRenderer(Renderer):
         Generate the footer of the table where
         model summary section is.
         """
-        footer = '<td colspan="' + str(self.num_models + 1) + '" style="border-bottom: 1px solid black"></td></tr>'
+        footer = '<tr><td colspan="' + str(self.num_models + 1) + '" style="border-bottom: 1px solid black"></td></tr>'
 
         if not self.show_footer:
             return footer
@@ -596,16 +612,12 @@ class HTMLRenderer(Renderer):
         return custom_text
 
     def generate_stat(self, stat, label):
-        values = self._generate_stat_values(stat)
-        if not any(values):
+        values = self._format_stat_values(stat)
+        if not values:
             return ''
-
-        formatter = self._formatters.get(stat, self._float_format)
 
         text = f'<tr><td style="text-align: left">{label}</td>'
         for value in values:
-            if not isinstance(value, str):
-                value = formatter(value)
             text += f'<td>{value}</td>'
         text += '</tr>'
         return text
@@ -681,9 +693,8 @@ class LaTeXRenderer(Renderer):
         header = ''
         if not only_tabular:
             header += '\\begin{table}[!htbp] \\centering\n'
-            if not self.show_header:
-                return header
 
+        if self._show_header and not only_tabular:
             if self.title_text is not None:
                 header += '  \\caption{' + self.title_text + '}\n'
 
@@ -692,11 +703,13 @@ class LaTeXRenderer(Renderer):
 
         content_columns = 'c' * self.num_models
         header += '\\begin{tabular}{@{\\extracolsep{5pt}}l' + content_columns + '}\n'
+        if not self._show_header:
+            return header + '\\hline\n'
         header += '\\\\[-1.8ex]\\hline\n'
         header += '\\hline \\\\[-1.8ex]\n'
         header += self.generate_custom_lines(LineLocation.HEADER_TOP)
 
-        if self.dep_var_name is not None:
+        if self.dep_var_name is not None and self.dependent_variable:
             header += (f'& \\multicolumn{{{self.num_models}}}{{c}}'
                        f'{{\\textit{{{self.dep_var_name}'
                        f'{self._escape(self.dependent_variable)}}}}} \\\n'
@@ -731,6 +744,8 @@ class LaTeXRenderer(Renderer):
         return f'\\\\[{spacing}]\n'
 
     def _format_sig_icon(self, pvalue):
+        if pvalue is None:
+            return ''
         return '$^{' + str(self.get_sig_icon(pvalue)) + '}$'
 
     def generate_body(self, insert_empty_rows=False):
@@ -746,19 +761,16 @@ class LaTeXRenderer(Renderer):
         for cov_name in self.cov_names:
             body += self.generate_cov_rows(cov_name)
             if insert_empty_rows:
-                body += '\\\\\n  ' + '& '*len(self.num_models)
+                body += '\\\\\n  ' + '& ' * self.num_models
             body += cov_end
         body += self.generate_custom_lines(LineLocation.BODY_BOTTOM)
 
         return body
 
     def generate_cov_rows(self, cov_name):
-        cov_text = ''
-        cov_text += self.generate_cov_main(cov_name)
+        cov_text = self.generate_cov_main(cov_name)
         if self.show_precision:
             cov_text += self.generate_cov_precision(cov_name)
-        else:
-            cov_text += '& '
 
         return cov_text
 
@@ -778,19 +790,12 @@ class LaTeXRenderer(Renderer):
         return cov_text
 
     def generate_cov_precision(self, cov_name):
+        cells = self._precision_cells(cov_name)
+        if not any(cells):
+            return ''
         cov_text = '\\\\\n'
-
-        for md in self.model_data:
-            if cov_name in md['cov_names']:
-                cov_text += '& ('
-                if self.confidence_intervals:
-                    cov_text += self._float_format(md['conf_int_low_values'][cov_name]) + ' , '
-                    cov_text += self._float_format(md['conf_int_high_values'][cov_name])
-                else:
-                    cov_text += self._float_format(md['cov_std_err'][cov_name])
-                cov_text += ') '
-            else:
-                cov_text += '& '
+        for cell in cells:
+            cov_text += f'& {cell} ' if cell else '& '
 
         return cov_text
 
@@ -831,16 +836,12 @@ class LaTeXRenderer(Renderer):
         return custom_text
 
     def generate_stat(self, stat, label):
-        values = self._generate_stat_values(stat)
-        if not any(values):
+        values = self._format_stat_values(stat)
+        if not values:
             return ''
-
-        formatter = self._formatters.get(stat, self._float_format)
 
         text = f' {label} '
         for value in values:
-            if not isinstance(value, str):
-                value = formatter(value)
             text += f'& {value} '
         text += '\\\\\n'
         return text
